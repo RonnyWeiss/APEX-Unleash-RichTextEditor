@@ -385,7 +385,7 @@ var unleashRTE = (function () {
     }
     /***********************************************************************
      **
-     ** Used to upload a new image 
+     ** Used to upload a new image
      **
      ***********************************************************************/
     function uploadFiles(pFiles, pEditor, pOpts) {
@@ -503,7 +503,7 @@ var unleashRTE = (function () {
             if (pOpts.version === 5) {
                 pEditor.editing.view.document.on('drop', function (e, data) {
                     if (data.dataTransfer && data.dataTransfer.files && data.dataTransfer.files.length > 0) {
-                        if (data.dataTransfer._native && data.dataTransfer._native.dropEffect === "move") {
+                        if (data.dataTransfer._native && (data.dataTransfer._native.dropEffect === "move" || data.dataTransfer._native.effectAllowed === "copyMove")) {
                             return;
                         }
                         data.preventDefault(true);
@@ -900,28 +900,28 @@ var unleashRTE = (function () {
                     var items2Submit = opts.items2Submit;
                     apex.server.plugin(
                         opts.ajaxID, {
-                            x01: "PRINT_CLOB",
-                            pageItems: items2Submit
-                        }, {
-                            success: function (pData) {
-                                apex.debug.info({
-                                    "fct": util.featureDetails.name + " - " + "initialize",
-                                    "msg": "AJAX data received",
-                                    "pData": pData,
-                                    "featureDetails": util.featureDetails
-                                });
-                                printClob(pThis, pData, opts);
-                            },
-                            error: function (d) {
-                                apex.debug.error({
-                                    "fct": util.featureDetails.name + " - " + "initialize",
-                                    "msg": "AJAX data error",
-                                    "response": d,
-                                    "featureDetails": util.featureDetails
-                                });
-                            },
-                            dataType: "json"
-                        });
+                        x01: "PRINT_CLOB",
+                        pageItems: items2Submit
+                    }, {
+                        success: function (pData) {
+                            apex.debug.info({
+                                "fct": util.featureDetails.name + " - " + "initialize",
+                                "msg": "AJAX data received",
+                                "pData": pData,
+                                "featureDetails": util.featureDetails
+                            });
+                            printClob(pThis, pData, opts);
+                        },
+                        error: function (d) {
+                            apex.debug.error({
+                                "fct": util.featureDetails.name + " - " + "initialize",
+                                "msg": "AJAX data error",
+                                "response": d,
+                                "featureDetails": util.featureDetails
+                            });
+                        },
+                        dataType: "json"
+                    });
                 } else {
                     uploadClob(pThis, opts);
                 }

@@ -494,6 +494,197 @@ var unleashRTE = (function () {
 
     /***********************************************************************
      **
+     ** Used to analyze clipboard HTML to determine if it should be treated as image
+     **
+     ***********************************************************************/
+    function analyzeClipboardHTML(html) {
+        var result = { shouldConvert: false, base64: null, mime: null, fileExt: null };
+
+        apex.debug.info({
+            "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+            "msg": "Analyzing clipboard HTML",
+            "htmlLength": html ? html.length : 0,
+            "featureDetails": util.featureDetails
+        });
+
+        // Quick checks first
+        if (!html || html.indexOf('src="data:image/') < 0 || html.indexOf(';base64,') < 0) {
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "No base64 images found - allowing normal paste",
+                "featureDetails": util.featureDetails
+            });
+            return result;
+        }
+
+        // Reject if HTML is very large (likely rich content)
+        if (html.length > 50000) {
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "HTML too large - treating as rich content",
+                "htmlLength": html.length,
+                "featureDetails": util.featureDetails
+            });
+            return result;
+        }
+
+        try {
+            var container = document.createElement('div');
+            container.innerHTML = html;
+
+            // Find all data URI images
+            var dataImgs = [];
+            var allImgs = container.querySelectorAll('img');
+            for (var i = 0; i < allImgs.length; i++) {
+                var src = allImgs[i].getAttribute('src') || '';
+                if (/^data:image\/[^;]+;base64,/.test(src)) {
+                    dataImgs.push(allImgs[i]);
+                }
+            }
+
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "Found images",
+                "totalImages": allImgs.length,
+                "dataURIImages": dataImgs.length,
+                "featureDetails": util.featureDetails
+            });
+
+            // Must have exactly one data URI image
+            if (dataImgs.length !== 1) {
+                apex.debug.info({
+                    "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                    "msg": "Multiple or no data URI images - treating as rich content",
+                    "dataURIImages": dataImgs.length,
+                    "featureDetails": util.featureDetails
+                });
+                return result;
+            }
+
+            // Check for meaningful text content outside the image
+            var walker = document.createTreeWalker(
+                container,
+                NodeFilter.SHOW_TEXT,
+                null,
+                false
+            );
+            var hasText = false;
+            var textNodes = [];
+            while (walker.nextNode()) {
+                var text = walker.currentNode.nodeValue;
+                if (text && text.trim().length > 0) {
+                    hasText = true;
+                    textNodes.push(text.trim());
+                }
+            }
+
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "Text analysis",
+                "hasText": hasText,
+                "textNodes": textNodes,
+                "featureDetails": util.featureDetails
+            });
+
+            // If there's meaningful text, don't convert to image
+            if (hasText) {
+                apex.debug.info({
+                    "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                    "msg": "Contains text - treating as rich content",
+                    "featureDetails": util.featureDetails
+                });
+                return result;
+            }
+
+            // Check for complex block structure (tables, lists, multiple paragraphs)
+            var complexElements = container.querySelectorAll('table,tr,td,li,ul,ol,h1,h2,h3,h4,h5,h6,pre,code,blockquote');
+
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "Complex elements analysis",
+                "complexElements": complexElements.length,
+                "featureDetails": util.featureDetails
+            });
+
+            if (complexElements.length > 0) {
+                apex.debug.info({
+                    "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                    "msg": "Contains complex elements - treating as rich content",
+                    "featureDetails": util.featureDetails
+                });
+                return result;
+            }
+
+            // Allow simple wrapper like <p><img></p> or <div><img></div>
+            var paragraphs = container.querySelectorAll('p,div');
+            if (paragraphs.length > 1) {
+                apex.debug.info({
+                    "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                    "msg": "Multiple paragraphs/divs - treating as rich content",
+                    "paragraphCount": paragraphs.length,
+                    "featureDetails": util.featureDetails
+                });
+                return result;
+            }
+            if (paragraphs.length === 1) {
+                var p = paragraphs[0];
+                if (!p.contains(dataImgs[0]) || p.textContent.trim() !== '') {
+                    apex.debug.info({
+                        "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                        "msg": "Paragraph contains text or doesn't contain image - treating as rich content",
+                        "paragraphText": p.textContent.trim(),
+                        "featureDetails": util.featureDetails
+                    });
+                    return result;
+                }
+            }
+
+            // Extract image data
+            var src = dataImgs[0].getAttribute('src');
+            var parts = src.substring(5).split(';'); // after "data:"
+            var mime = parts[0]; // e.g. image/png
+            var b64 = src.substring(src.indexOf('base64,') + 7);
+            var ext = mime.split('/')[1] || 'png';
+
+            // Size limit check (reject very large images)
+            if (b64.length > 5 * 1024 * 1024) { // ~5MB base64
+                apex.debug.info({
+                    "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                    "msg": "Image too large - treating as rich content",
+                    "base64Length": b64.length,
+                    "featureDetails": util.featureDetails
+                });
+                return result;
+            }
+
+            apex.debug.info({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "CONVERTING TO IMAGE - appears to be pure screenshot",
+                "mime": mime,
+                "fileExt": ext,
+                "base64Length": b64.length,
+                "featureDetails": util.featureDetails
+            });
+
+            result.shouldConvert = true;
+            result.base64 = b64;
+            result.mime = mime;
+            result.fileExt = ext;
+            return result;
+
+        } catch (e) {
+            apex.debug.error({
+                "fct": util.featureDetails.name + " - " + "analyzeClipboardHTML",
+                "msg": "Error analyzing clipboard HTML",
+                "err": e,
+                "featureDetails": util.featureDetails
+            });
+            return result;
+        }
+    }
+
+    /***********************************************************************
+     **
      ** Used to add event handler for drag and paste
      **
      ***********************************************************************/
@@ -524,50 +715,66 @@ var unleashRTE = (function () {
 
                 /* on pate image e.g. Screenshot */
                 pEditor.editing.view.document.on("paste", function (e, data) {
+                    // Get HTML from clipboard data
+                    var htmlData = null;
+                    if (data.dataTransfer && data.dataTransfer.getData) {
+                        htmlData = data.dataTransfer.getData('text/html');
+                    }
+
                     apex.debug.info({
                         "fct": util.featureDetails.name + " - " + "addEventHandler",
                         "msg": "File pasted - v5x",
                         "event": e,
                         "data": data,
+                        "htmlData": htmlData,
                         "featureDetails": util.featureDetails
                     });
 
-                    if (data.datValue && data.dataValue.indexOf("src=\"data:image/") > 0 && data.dataValue.indexOf(";base64,") > 0) {
+                    // Analyze HTML content if available
+                    var htmlAnalyzed = false;
+                    if (htmlData) {
+                        try {
+                            var analysis = analyzeClipboardHTML(htmlData);
+                            htmlAnalyzed = true;
+
+                            if (analysis.shouldConvert) {
+                                data.preventDefault(true);
+                                e.stop();
+
+                                var myDate = new Date();
+                                var fileName = "image-" + myDate.toISOString() + "." + analysis.fileExt;
+
+                                apex.debug.info({
+                                    "fct": util.featureDetails.name + " - " + "addEventHandler",
+                                    "htmlData": htmlData,
+                                    "base64Str": analysis.base64,
+                                    "fileType": analysis.mime,
+                                    "fileName": fileName,
+                                    "shouldConvert": analysis.shouldConvert,
+                                    "featureDetails": util.featureDetails
+                                });
+
+                                handleBase64Str(analysis.base64, analysis.mime, fileName, true, pOpts, pEditor);
+                                return;
+                            } else {
+                                // When HTML analysis says don't convert, skip file handling completely
+                                return;
+                            }
+                        } catch (error) {
+                            apex.debug.error({
+                                "fct": util.featureDetails.name + " - " + "addEventHandler",
+                                "msg": "Error analyzing clipboard HTML",
+                                "err": error,
+                                "featureDetails": util.featureDetails
+                            });
+                        }
+                    }                    // Handle file drops from clipboard (only if no HTML was analyzed)
+                    if (!htmlAnalyzed && data.dataTransfer && data.dataTransfer.files && data.dataTransfer.files.length > 0) {
                         data.preventDefault(true);
                         e.stop();
-
-                        var beforeRepl = "src=\"data:";
-                        var b64Repl = "base64,";
-                        var fileTypeRepl = "image/";
-
-                        var str = data.dataValue;
-                        str = str.substring(str.indexOf(beforeRepl) + beforeRepl.length);
-                        str = str.split("\"")[0];
-                        var fileType = str.split(";")[0];
-                        var fileEnd = fileType.substring(fileType.indexOf(fileTypeRepl) + fileTypeRepl.length);
-                        str = str.substring(str.indexOf(b64Repl) + b64Repl.length);
-                        var myDate = new Date();
-                        var fileName = "image-" + myDate.toISOString() + "." + fileEnd
-
-                        apex.debug.info({
-                            "fct": util.featureDetails.name + " - " + "addEventHandler",
-                            "data.dataValue": data.dataValue,
-                            "base64Str": str,
-                            "fileType": fileType,
-                            "fileName": fileName,
-                            "featureDetails": util.featureDetails
-                        });
-
-                        var div = $("<div></div>");
-                        handleBase64Str(str, fileType, fileName, true, pOpts, pEditor);
-                    } else {
-                        if (data.dataTransfer.files && data.dataTransfer.files.length > 0) {
-                            data.preventDefault(true);
-                            e.stop();
-                            var files = [];
-                            files.push(data.dataTransfer.files[0]);
-                            uploadFiles(files, pEditor, pOpts);
-                        }
+                        var files = [];
+                        files.push(data.dataTransfer.files[0]);
+                        uploadFiles(files, pEditor, pOpts);
                     }
                 });
             } else {
@@ -596,43 +803,37 @@ var unleashRTE = (function () {
                         "featureDetails": util.featureDetails
                     });
 
-                    if (e.data && e.data.dataValue && e.data.dataValue.indexOf("src=\"data:image/") > 0 && e.data.dataValue.indexOf(";base64,") > 0 && e.data.dataValue.indexOf("data-cke-widget-wrapper") <= 0) {
-                        if (e.data && e.data.method != "drop") {
+                    if (e.data && e.data.dataValue && e.data.method != "drop") {
+                        var analysis = analyzeClipboardHTML(e.data.dataValue);
+                        if (analysis.shouldConvert) {
                             e.stop();
                             e.cancel();
 
-                            var beforeRepl = "src=\"data:";
-                            var b64Repl = "base64,";
-                            var fileTypeRepl = "image/";
-
-                            var str = e.data.dataValue;
-                            str = str.substring(str.indexOf(beforeRepl) + beforeRepl.length);
-                            str = str.split("\"")[0];
-                            var fileType = str.split(";")[0];
-                            var fileEnd = fileType.substring(fileType.indexOf(fileTypeRepl) + fileTypeRepl.length);
-                            str = str.substring(str.indexOf(b64Repl) + b64Repl.length);
                             var myDate = new Date();
-                            var fileName = "image-" + myDate.toISOString() + "." + fileEnd
+                            var fileName = "image-" + myDate.toISOString() + "." + analysis.fileExt;
 
                             apex.debug.info({
                                 "fct": util.featureDetails.name + " - " + "addEventHandler",
                                 "e.data.dataValue": e.data.dataValue,
-                                "base64Str": str,
-                                "fileType": fileType,
+                                "base64Str": analysis.base64,
+                                "fileType": analysis.mime,
                                 "fileName": fileName,
+                                "shouldConvert": analysis.shouldConvert,
                                 "featureDetails": util.featureDetails
                             });
-                            var div = $("<div></div>");
-                            handleBase64Str(str, fileType, fileName, true, pOpts, pEditor);
+
+                            handleBase64Str(analysis.base64, analysis.mime, fileName, true, pOpts, pEditor);
+                            return;
                         }
-                    } else {
-                        if (e.data.dataTransfer._.files && e.data.dataTransfer._.files.length > 0) {
-                            e.stop();
-                            e.cancel();
-                            var files = [];
-                            files.push(e.data.dataTransfer._.files[0]);
-                            uploadFiles(files, pEditor, pOpts);
-                        }
+                    }
+
+                    // Handle file drops from clipboard
+                    if (e.data.dataTransfer._.files && e.data.dataTransfer._.files.length > 0) {
+                        e.stop();
+                        e.cancel();
+                        var files = [];
+                        files.push(e.data.dataTransfer._.files[0]);
+                        uploadFiles(files, pEditor, pOpts);
                     }
                 });
             }

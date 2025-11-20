@@ -1,2 +1,6 @@
 apexnitro.cred.json
 apexnitro.config.json
+node_modules/
+gulpfile.js
+package.json
+package-lock.json
